@@ -328,6 +328,13 @@ export default function JobCard({ job, onUpdate, compact = false }: Props) {
                 style={{ background: `${urg.color}18`, color: urg.color }}>
                 {urg.label}
               </span>
+              {job.jd_thin && (
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full font-medium shrink-0"
+                  title="Only a one-line description — the score is a rough guess. Paste the full description on the Forge screen."
+                  style={{ background: "rgba(245,158,11,0.12)", color: "#f59e0b" }}>
+                  Short JD
+                </span>
+              )}
             </div>
             <p className="font-semibold leading-snug" style={{ color: "var(--text)", fontSize: "0.95rem" }}>{job.title}</p>
             {job.location && (
@@ -337,8 +344,9 @@ export default function JobCard({ job, onUpdate, compact = false }: Props) {
 
           {job.score > 0 && (
             <div className="shrink-0 text-right">
-              <div className="text-base font-bold tabular-nums" style={{ color: scoreColor(job.score) }}>
-                {job.score.toFixed(1)}
+              <div className="text-base font-bold tabular-nums"
+                style={{ color: scoreColor(job.score), opacity: job.jd_thin ? 0.55 : 1 }}>
+                {job.jd_thin ? "~" : ""}{job.score.toFixed(1)}
               </div>
               <div className="text-[10px]" style={{ color: "var(--text-3)" }}>/ 5.0</div>
             </div>

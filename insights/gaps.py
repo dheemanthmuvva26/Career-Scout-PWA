@@ -18,6 +18,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core import db, llm
+from core.jd_clean import is_thin
 
 _GAPS_FILE = Path("shared/.gaps_fired.json")
 _DEFAULT_TRIGGER = 3
@@ -46,6 +47,8 @@ def _count_missing() -> dict[str, int]:
             continue
         try:
             d = json.loads(detail) if isinstance(detail, str) else detail
+            if d.get("thin_jd") or is_thin(job.get("description")):
+                continue   # scored from a one-line alert snippet — its "missing skills" are guesses
             for skill in d.get("missing_skills", []):
                 key = skill.lower().strip()
                 freq[key] = freq.get(key, 0) + 1

@@ -67,3 +67,21 @@ def strip_boilerplate(text: str) -> str:
     if positions:
         return text[: min(positions)].rstrip()
     return text
+
+
+# ── Short ("thin") descriptions ──────────────────────────────────────────────
+# Naukri/Indeed alert emails carry one line per job, and careers-page jobs can
+# arrive with no description at all. Scoring or forging against that is
+# guesswork, so the app flags these and asks for the full posting.
+
+THIN_JD_CHARS = 400
+_IMPORT_NOTE = re.compile(r"\(Imported from an? .*?\)\s*$", re.S)
+
+
+def jd_body(description: str | None) -> str:
+    """The description without the '(Imported from … email: …)' footnote."""
+    return _IMPORT_NOTE.sub("", (description or "")).strip()
+
+
+def is_thin(description: str | None) -> bool:
+    return len(jd_body(description)) < THIN_JD_CHARS

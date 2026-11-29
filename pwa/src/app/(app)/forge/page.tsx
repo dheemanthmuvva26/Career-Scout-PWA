@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { api, type Job, type Integrity, type AtsFlag } from "@/lib/api";
 import IntegrityReport from "@/components/IntegrityReport";
 import ResumeEditor from "@/components/ResumeEditor";
+import ShortJdNotice from "@/components/ShortJdNotice";
 import { PROFILES, PROFILE_DISPLAY, detectProfile, matchByDescription } from "@/lib/profiles";
 import { useViewMode } from "@/lib/viewMode";
 import SearchBar from "@/components/SearchBar";
@@ -52,6 +53,7 @@ function ForgePageInner() {
   const [checkingAts, setCheckingAts]   = useState(false);
   const [atsResult, setAtsResult]       = useState<AtsResult | null>(null);
   const [editing, setEditing]           = useState(false);
+  const [forceShortJd, setForceShortJd] = useState(false);
 
   const apiBase = process.env.NEXT_PUBLIC_API_URL;
   const { mode } = useViewMode();
@@ -80,7 +82,14 @@ function ForgePageInner() {
     setForgeResult(null);
     setAtsResult(null);
     setEditing(false);
+    setForceShortJd(false);
     setModal(CLOSED_MODAL);
+  }
+
+  function jdSaved(job: Job) {
+    setJobs(js => js.map(j => (j.id === job.id ? job : j)));
+    setSelected(job);
+    setAuditResult(null);
   }
 
   async function runAudit() {
@@ -118,7 +127,7 @@ function ForgePageInner() {
     try {
       try { await fetch(`${apiBase}/health`, { signal: AbortSignal.timeout(25_000) }); } catch {}
       setForgeStatus("Analysing JD · tailoring bullets · fact-checking…");
-      const res = await api.forge(selected.short_id || selected.id, useProfile, undefined);
+      const res = await api.forge(selected.short_id || selected.id, useProfile, undefined, forceShortJd);
       setForgeResult(res);
     } catch (e: unknown) {
       const raw = e instanceof Error ? e.message : String(e);
@@ -139,7 +148,7 @@ function ForgePageInner() {
     try {
       try { await fetch(`${apiBase}/health`, { signal: AbortSignal.timeout(25_000) }); } catch {}
       const hints = { flagged: (atsResult.flagged ?? []).filter(f => f.honest !== false), missing_keywords: auditResult?.missing_keywords ?? [] };
-      const res = await api.forge(selected.short_id || selected.id, useProfile, hints);
+      const res = await api.forge(selected.short_id || selected.id, useProfile, hints, forceShortJd);
       setForgeResult(res);
     } catch (e: unknown) {
       setForgeResult({ error: e instanceof Error ? e.message : "Re-forge failed" });
@@ -389,6 +398,11 @@ function ForgePageInner() {
 
         {/* ════════════════ RIGHT PANEL — forge controls ════════════════ */}
         <div>
+          {selected?.jd_thin && !forceShortJd && (
+            <ShortJdNotice job={selected} onSaved={jdSaved}
+              onForgeAnyway={() => setForceShortJd(true)} />
+          )}
+
           {/* ── Step 2: Audit ── */}
           {selected && (
             <>
@@ -482,7 +496,7 @@ function ForgePageInner() {
           )}
 
           {/* ── Generate button ── */}
-          <button onClick={openConfirmModal} disabled={!selected || forging}
+          <button onClick={openConfirmModal} disabled={!selected || forging || (!!selected.jd_thin && !forceShortJd)}
             className="w-full py-3.5 rounded-xl text-sm font-semibold transition-all active:scale-95 disabled:opacity-40 flex items-center justify-center gap-2"
             style={{ background: "var(--accent)", color: "var(--on-accent)", boxShadow: selected ? "0 0 18px var(--accent-25)" : "none" }}>
             {forging
