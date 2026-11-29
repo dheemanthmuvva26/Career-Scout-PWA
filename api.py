@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
+import logging
 import json
 import os
 import threading
@@ -33,6 +34,8 @@ from core.db import (
     save_push_subscription, delete_push_subscription,
 )
 from core import push as push_lib
+
+logger = logging.getLogger("api")
 
 app = FastAPI(title="Career Scout API", version="1.0.0")
 
@@ -98,7 +101,7 @@ def startup():
 
 # ── Health ────────────────────────────────────────────────────────────────────
 
-_BUILD = "20261125-integrity-storage"
+_BUILD = "20261129-schema-shortjd"
 
 @app.get("/health")
 def health():
@@ -145,7 +148,17 @@ def list_jobs(
     # background scoring call fails or hasn't run yet (rate limit, cold
     # backend, transient error) silently vanishes from every tab in the feed
     # even though it saved successfully.
-    return get_jobs(status=status, min_score=min_score, urgency=urgency, outcome=outcome, limit=limit)
+    return _with_jd_flag(get_jobs(status=status, min_score=min_score, urgency=urgency,
+                                  outcome=outcome, limit=limit))
+
+
+def _with_jd_flag(jobs):
+    """Mark jobs whose description is only an alert snippet (see jd_clean.is_thin)."""
+    from core.jd_clean import is_thin
+    one = isinstance(jobs, dict)
+    for j in ([jobs] if one else jobs):
+        j["jd_thin"] = is_thin(j.get("description"))
+    return jobs
 
 
 @app.get("/jobs/digest")
@@ -159,7 +172,7 @@ def digest(limit: int = 5):
     hot    = get_jobs(min_score=min_score, urgency="hot",    limit=limit)
     active = get_jobs(min_score=min_score, urgency="active", limit=limit)
     combined = {j["id"]: j for j in hot + active}
-    return sorted(combined.values(), key=lambda j: j["score"], reverse=True)[:limit]
+    return _with_jd_flag(sorted(combined.values(), key=lambda j: j["score"], reverse=True)[:limit])
 
 
 @app.get("/jobs/{job_id}")
@@ -167,7 +180,36 @@ def job_detail(job_id: str):
     job = get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    return job
+    return _with_jd_flag(job)
+
+
+class DescriptionBody(BaseModel):
+    text: str
+
+@app.post("/jobs/{job_id}/description")
+def set_description(job_id: str, body: DescriptionBody):
+    """Replace an alert-email snippet with the full posting the user pasted,
+    then rescore the job against it."""
+    from core.jd_clean import THIN_JD_CHARS, jd_body
+    from core import scorer
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    text = body.text.strip()
+    if len(text) < THIN_JD_CHARS:
+        raise HTTPException(status_code=400, detail=(
+            f"That's only {len(text)} characters — paste the whole job description "
+            f"(at least {THIN_JD_CHARS})."))
+    if len(text) > 20000:
+        text = text[:20000]
+    from core.db import update_job_description
+    update_job_description(job["id"], text)
+    job = get_job(job["id"])
+    try:
+        scorer.score_job(job)
+    except Exception as e:
+        logger.warning("rescore after description paste failed: %s", e)
+    return _with_jd_flag(get_job(job["id"]))
 
 
 class StatusUpdate(BaseModel):
@@ -383,6 +425,30 @@ def insights_signals():
     return {"messages": hiring_signal_messages(threshold)}
 
 
+@app.get("/insights/gaps/data")
+def insights_gaps_data(limit: int = 15):
+    """Missing-skill counts for the Insights chart. Read-only — unlike
+    /insights/gaps it doesn't generate or mark roadmap messages."""
+    from insights.gaps import _count_missing
+    freq = _count_missing()
+    top = sorted(freq.items(), key=lambda x: -x[1])[:limit]
+    return [{"skill": k.title(), "count": v} for k, v in top]
+
+
+@app.get("/insights/signals/data")
+def insights_signals_data(limit: int = 15):
+    """Companies posting this week, for the Insights list."""
+    import yaml
+    from pathlib import Path
+    cfg = yaml.safe_load((Path(__file__).parent / "config.yaml").read_text())
+    threshold = cfg.get("hiring_signal", {}).get("threshold", 5)
+    rows = [c for c in get_active_companies() if (c.get("jobs_this_week") or 0) > 0]
+    rows.sort(key=lambda c: -(c.get("jobs_this_week") or 0))
+    return [{"company": c["name"], "count": c["jobs_this_week"],
+             "trend": "up" if c["jobs_this_week"] >= threshold else "stable"}
+            for c in rows[:limit]]
+
+
 # ── Forge trigger — async via background thread + poll ────────────────────────
 # Forge runs Groq (10-20s) + typst download/compile (5-60s).
 # Running synchronously hits Render's 90s response timeout on cold starts.
@@ -392,6 +458,7 @@ _forge_jobs: dict[str, dict] = {}
 
 class ForgeBody(BaseModel):
     ats_hints: dict | None = None   # flagged + missing_keywords from ATS check
+    allow_short_jd: bool = False    # forge even though the description is a snippet
 
 @app.post("/forge/{job_id}")
 def trigger_forge(job_id: str, profile: str | None = None, body: ForgeBody = ForgeBody()):
@@ -403,6 +470,12 @@ def trigger_forge(job_id: str, profile: str | None = None, body: ForgeBody = For
     job = get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    from core.jd_clean import is_thin
+    if is_thin(job.get("description")) and not body.allow_short_jd:
+        # A resume tailored to a one-line alert snippet is tailored to nothing.
+        raise HTTPException(status_code=409, detail=(
+            "short_jd: This job only has a one-line description (from an alert email or a careers-page listing). "
+            "Paste the full job description first, or forge anyway."))
 
     token = _uuid.uuid4().hex[:12]
     _forge_jobs[token] = {"status": "pending"}

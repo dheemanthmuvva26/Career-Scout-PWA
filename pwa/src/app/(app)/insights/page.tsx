@@ -11,6 +11,7 @@ export default function InsightsPage() {
   const [gaps, setGaps] = useState<Gap[]>([]);
   const [signals, setSignals] = useState<Signal[]>([]);
   const [weekly, setWeekly] = useState<string>("");
+  const [weeklyError, setWeeklyError] = useState("");
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"gaps" | "signals" | "report">("gaps");
 
@@ -19,7 +20,8 @@ export default function InsightsPage() {
       .then(([g, s, w]) => {
         if (g.status === "fulfilled") setGaps(Array.isArray(g.value) ? g.value : []);
         if (s.status === "fulfilled") setSignals(Array.isArray(s.value) ? s.value : []);
-        if (w.status === "fulfilled") setWeekly(typeof w.value === "string" ? w.value : JSON.stringify(w.value));
+        if (w.status === "fulfilled") setWeekly((w.value?.report ?? "").replace(/\*/g, ""));
+        else setWeeklyError(w.reason instanceof Error ? w.reason.message : "Could not build the report");
       })
       .finally(() => setLoading(false));
   }, []);
@@ -54,7 +56,7 @@ export default function InsightsPage() {
             <div>
               <p className="text-slate-400 text-sm mb-4">Skills appearing in jobs you don&apos;t have listed.</p>
               {gaps.length === 0 ? (
-                <p className="text-slate-500 text-sm text-center py-8">No gap data yet — run weekly insights first.</p>
+                <p className="text-slate-500 text-sm text-center py-8">No missing-skill data yet — it builds up as jobs get scored.</p>
               ) : (
                 <>
                   <ResponsiveContainer width="100%" height={Math.max(200, gaps.length * 36)}>
@@ -115,7 +117,9 @@ export default function InsightsPage() {
           {tab === "report" && (
             <div>
               {!weekly ? (
-                <p className="text-slate-500 text-sm text-center py-8">No weekly report yet — runs every Sunday.</p>
+                <p className="text-slate-500 text-sm text-center py-8">
+                  {weeklyError ? `Couldn't build this week's report: ${weeklyError}` : "No weekly report yet."}
+                </p>
               ) : (
                 <div className="rounded-xl border border-slate-700 px-4 py-4 text-sm text-slate-300 leading-relaxed whitespace-pre-wrap" style={{ background: "var(--card)" }}>
                   {weekly}

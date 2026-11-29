@@ -159,6 +159,15 @@ def score_job(job: dict) -> dict:
     score_val   = float(detail.get("score", -1))
     tags        = _match_tags(job, detail)
 
+    # An alert-email snippet gives the model almost nothing to judge, so say
+    # so on the job instead of presenting the score as a real fit check.
+    from core.jd_clean import is_thin
+    if is_thin(job.get("description")):
+        detail["thin_jd"] = True
+        detail["fit_summary"] = ("Rough score from a one-line description — paste the full "
+                                 "description for a real fit check. "
+                                 + str(detail.get("fit_summary") or "")).strip()
+
     db.update_job_score(job["id"], score_val, detail, tags)
     return detail
 

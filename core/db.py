@@ -4,12 +4,15 @@ If DATABASE_URL env var is set → uses psycopg2 (Postgres).
 Otherwise → falls back to SQLite for local development.
 """
 import json
+import logging
 import os
 import re
 from datetime import datetime, timezone
 from typing import Optional
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 _config = None
 
@@ -199,6 +202,44 @@ def init_db() -> None:
         _init_sqlite()
 
 
+def _pg_columns(conn, table: str) -> set[str]:
+    rows = conn.execute(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = ?", (table,)
+    ).fetchall()
+    return {r["column_name"] for r in rows}
+
+
+def _retire_legacy_insights_pg(conn) -> None:
+    """The live database was created with an older insights table
+    (type/payload columns). CREATE TABLE IF NOT EXISTS leaves it alone, so the
+    weekly report's INSERT fails on the missing week_start column. Move the
+    old table out of the way (dropped if empty, renamed if it holds rows) so
+    the current definition gets created."""
+    cols = _pg_columns(conn, "insights")
+    if not cols or "week_start" in cols:
+        return
+    n = conn.execute("SELECT COUNT(*) AS n FROM insights").fetchone()["n"]
+    if n:
+        conn.execute("ALTER TABLE insights RENAME TO insights_legacy")
+        logger.warning("insights: legacy table (%d rows) renamed to insights_legacy", n)
+    else:
+        conn.execute("DROP TABLE insights")
+        logger.warning("insights: dropped empty legacy table")
+
+
+def _upgrade_scraper_health_pg(conn) -> None:
+    """Older live table has failure_count/last_failure instead of
+    consecutive_failures. Add the column the code uses and carry the count over."""
+    cols = _pg_columns(conn, "scraper_health")
+    if "consecutive_failures" in cols:
+        return
+    conn.execute("ALTER TABLE scraper_health ADD COLUMN consecutive_failures INTEGER DEFAULT 0")
+    if "failure_count" in cols:
+        conn.execute("UPDATE scraper_health SET consecutive_failures = COALESCE(failure_count, 0)")
+    logger.warning("scraper_health: added consecutive_failures column")
+
+
 def _init_pg() -> None:
     stmts = [
         """CREATE TABLE IF NOT EXISTS companies (
@@ -309,8 +350,10 @@ def _init_pg() -> None:
         _PROFILE_EDITS_DDL,
     ]
     with connect() as conn:
+        _retire_legacy_insights_pg(conn)
         for stmt in stmts:
             conn.execute(stmt)
+        _upgrade_scraper_health_pg(conn)
         # Supabase exposes every public table over its REST API to anyone
         # holding the anon key (which ships in the PWA bundle). RLS with no
         # policies blocks that; this backend connects as `postgres`, which
@@ -590,6 +633,15 @@ def update_job_score(job_id: str, score: float, score_detail: dict,
         """, (score, json.dumps(score_detail), json.dumps(tags_matched),
               now_iso(), now_iso(), job_id))
 
+def update_job_description(job_id: str, description: str) -> None:
+    """Replace a job's description (e.g. the full posting pasted over an
+    email-alert snippet) and mark it for rescoring."""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE jobs SET description=?, score=-1, scored_at=NULL, updated_at=? WHERE id=?",
+            (description, now_iso(), _resolve_id(job_id, conn)),
+        )
+
 def set_resume_path(job_id: str, path: str) -> None:
     with connect() as conn:
         real_id = _resolve_id(job_id, conn)
@@ -742,14 +794,19 @@ def flag_all_for_rescore() -> int:
     return cur.rowcount
 
 def get_jobs_for_auto_ghost() -> list[dict]:
+    # follow_up_due is an ISO-8601 TEXT column, so compare it with an ISO
+    # string in the same format. (Comparing it with NOW() - INTERVAL fails
+    # on Postgres: text < timestamptz has no operator.)
+    from datetime import datetime, timedelta, timezone
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
     with connect() as conn:
         rows = conn.execute("""
             SELECT * FROM jobs
             WHERE status = 'applied'
               AND outcome = 'pending'
               AND follow_up_due IS NOT NULL
-              AND follow_up_due < datetime('now', '-7 days')
-        """).fetchall()
+              AND follow_up_due < ?
+        """, (cutoff,)).fetchall()
     return [dict(r) for r in rows]
 
 

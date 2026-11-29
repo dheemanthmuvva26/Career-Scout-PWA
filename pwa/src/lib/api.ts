@@ -47,6 +47,7 @@ export type Job = {
   follow_up_due: string | null;
   resume_path: string | null;
   notes: string | null;
+  jd_thin?: boolean;   // description is only an alert-email snippet
 };
 
 export type Stats = {
@@ -163,17 +164,20 @@ export const api = {
       body: JSON.stringify({ text: note }),
     }),
 
+  setDescription: (id: string, text: string): Promise<Job> =>
+    apiFetch(`/jobs/${id}/description`, { method: "POST", body: JSON.stringify({ text }) }),
+
   auditResume: (id: string) =>
     apiFetch(`/forge/${id}/audit`, { method: "POST" }),
 
   atsCheck: (id: string) =>
     apiFetch(`/forge/${id}/ats-check`, { method: "POST" }),
 
-  forge: async (id: string, profile?: string, atsHints?: object) => {
+  forge: async (id: string, profile?: string, atsHints?: object, allowShortJd = false) => {
     // POST returns a token immediately — forge runs in background on server
     const { token } = await apiFetch(
       `/forge/${id}${profile ? `?profile=${encodeURIComponent(profile)}` : ""}`,
-      { method: "POST", body: JSON.stringify({ ats_hints: atsHints ?? null }) }
+      { method: "POST", body: JSON.stringify({ ats_hints: atsHints ?? null, allow_short_jd: allowShortJd }) }
     );
     return pollToken(token);
   },
@@ -218,9 +222,10 @@ export const api = {
   addRole: (title: string) =>
     apiFetch("/roles", { method: "POST", body: JSON.stringify({ title }) }),
 
-  insights: () => apiFetch("/insights/weekly"),
-  gaps: () => apiFetch("/insights/gaps"),
-  signals: () => apiFetch("/insights/signals"),
+  insights: (): Promise<{ report: string }> => apiFetch("/insights/weekly"),
+  gaps: (): Promise<{ skill: string; count: number }[]> => apiFetch("/insights/gaps/data"),
+  signals: (): Promise<{ company: string; count: number; trend: string }[]> =>
+    apiFetch("/insights/signals/data"),
 
   importJob: (url: string, location?: string) =>
     apiFetch("/import", { method: "POST", body: JSON.stringify({ url, location: location ?? "" }) }),
